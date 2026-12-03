@@ -75,7 +75,7 @@ func testServer(t *testing.T) (http.Handler, *store.Store, storage.Backend) {
 
 	dyn := storage.NewDynamic(nil)
 	sessions := session.NewManager(st, time.Hour)
-	settingsMgr := settings.NewManager(st, enc, dyn, sessions, &fakeMaxEntryBytesSetter{})
+	settingsMgr := settings.NewManager(st, enc, dyn, sessions, &fakeMaxEntryBytesSetter{}, nil)
 	if err := settingsMgr.Load(context.Background()); err != nil {
 		t.Fatalf("settings Load: %v", err)
 	}
@@ -341,10 +341,13 @@ func TestSettingsGetAndUpdateOverHTTP(t *testing.T) {
 
 	newDir := t.TempDir()
 	w = doJSON(t, h, http.MethodPut, "/admin/api/settings", updateSettingsRequest{
-		StorageBackend:     "local",
-		LocalDir:           newDir,
-		SessionTTLSeconds:  3600,
-		MaxCacheEntryBytes: 2048,
+		StorageBackend:              "local",
+		LocalDir:                    newDir,
+		SessionTTLSeconds:           3600,
+		MaxCacheEntryBytes:          2048,
+		AutoPruneMaxAgeSeconds:      86400,
+		AutoPruneUnreadAfterSeconds: 3600,
+		AutoPruneIntervalSeconds:    600,
 	}, cookie, true)
 	if w.Code != http.StatusOK {
 		t.Fatalf("update settings: status = %d, body = %s", w.Code, w.Body)
@@ -373,9 +376,12 @@ func TestSettingsGetAndUpdateOverHTTP(t *testing.T) {
 	// Invalid update (s3 without a bucket) must be rejected and leave
 	// settings untouched.
 	w = doJSON(t, h, http.MethodPut, "/admin/api/settings", updateSettingsRequest{
-		StorageBackend:     "s3",
-		SessionTTLSeconds:  3600,
-		MaxCacheEntryBytes: 2048,
+		StorageBackend:              "s3",
+		SessionTTLSeconds:           3600,
+		MaxCacheEntryBytes:          2048,
+		AutoPruneMaxAgeSeconds:      86400,
+		AutoPruneUnreadAfterSeconds: 3600,
+		AutoPruneIntervalSeconds:    600,
 	}, cookie, true)
 	if w.Code != http.StatusBadRequest {
 		t.Fatalf("update with missing s3 bucket: status = %d, want 400, body = %s", w.Code, w.Body)

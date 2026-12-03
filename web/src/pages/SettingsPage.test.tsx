@@ -29,6 +29,9 @@ const baseSettings: Settings = {
   gcsCredentialsSet: false,
   sessionTtlSeconds: 86400,
   maxCacheEntryBytes: 524288000,
+  autoPruneMaxAgeSeconds: 30 * 86400,
+  autoPruneUnreadAfterSeconds: 14 * 86400,
+  autoPruneIntervalSeconds: 6 * 3600,
   updatedAt: "2024-01-01T00:00:00Z",
 }
 
@@ -157,6 +160,82 @@ describe("SettingsPage", () => {
 
     expect(toast.error).toHaveBeenCalledWith("Max cache entry size must be a positive number of MB")
     expect(api.put).not.toHaveBeenCalled()
+  })
+
+  it("rejects a non-positive auto-prune max age without saving", async () => {
+    const user = userEvent.setup()
+    render(<SettingsPage />)
+    await screen.findByLabelText("Directory")
+
+    const field = screen.getByLabelText("Delete entries older than (days)")
+    await user.clear(field)
+    await user.type(field, "0")
+    await user.click(screen.getByRole("button", { name: "Save settings" }))
+
+    expect(toast.error).toHaveBeenCalledWith("Auto-prune max age must be a positive number of days")
+    expect(api.put).not.toHaveBeenCalled()
+  })
+
+  it("rejects a non-positive auto-prune unused period without saving", async () => {
+    const user = userEvent.setup()
+    render(<SettingsPage />)
+    await screen.findByLabelText("Directory")
+
+    const field = screen.getByLabelText("Delete entries unused for (days)")
+    await user.clear(field)
+    await user.type(field, "-1")
+    await user.click(screen.getByRole("button", { name: "Save settings" }))
+
+    expect(toast.error).toHaveBeenCalledWith(
+      "Auto-prune unused period must be a positive number of days"
+    )
+    expect(api.put).not.toHaveBeenCalled()
+  })
+
+  it("rejects an auto-prune interval under a minute without saving", async () => {
+    const user = userEvent.setup()
+    render(<SettingsPage />)
+    await screen.findByLabelText("Directory")
+
+    const field = screen.getByLabelText("Run every (hours)")
+    await user.clear(field)
+    await user.type(field, "0.01")
+    await user.click(screen.getByRole("button", { name: "Save settings" }))
+
+    expect(toast.error).toHaveBeenCalledWith("Auto-prune interval must be at least 1 minute")
+    expect(api.put).not.toHaveBeenCalled()
+  })
+
+  it("loads and saves the auto-prune periods, converting days/hours to seconds", async () => {
+    const user = userEvent.setup()
+    render(<SettingsPage />)
+    await screen.findByLabelText("Directory")
+
+    expect(screen.getByLabelText("Delete entries older than (days)")).toHaveValue(30)
+    expect(screen.getByLabelText("Delete entries unused for (days)")).toHaveValue(14)
+    expect(screen.getByLabelText("Run every (hours)")).toHaveValue(6)
+
+    const maxAge = screen.getByLabelText("Delete entries older than (days)")
+    await user.clear(maxAge)
+    await user.type(maxAge, "7")
+    const unread = screen.getByLabelText("Delete entries unused for (days)")
+    await user.clear(unread)
+    await user.type(unread, "3")
+    const interval = screen.getByLabelText("Run every (hours)")
+    await user.clear(interval)
+    await user.type(interval, "1")
+    await user.click(screen.getByRole("button", { name: "Save settings" }))
+
+    await waitFor(() =>
+      expect(api.put).toHaveBeenCalledWith(
+        "/settings",
+        expect.objectContaining({
+          autoPruneMaxAgeSeconds: 7 * 86400,
+          autoPruneUnreadAfterSeconds: 3 * 86400,
+          autoPruneIntervalSeconds: 3600,
+        })
+      )
+    )
   })
 
   it("saves the local disk settings, converting hours/MB to seconds/bytes", async () => {

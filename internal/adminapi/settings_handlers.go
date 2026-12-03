@@ -28,6 +28,10 @@ type settingsResponse struct {
 	SessionTTLSeconds  int   `json:"sessionTtlSeconds"`
 	MaxCacheEntryBytes int64 `json:"maxCacheEntryBytes"`
 
+	AutoPruneMaxAgeSeconds      int64 `json:"autoPruneMaxAgeSeconds"`
+	AutoPruneUnreadAfterSeconds int64 `json:"autoPruneUnreadAfterSeconds"`
+	AutoPruneIntervalSeconds    int64 `json:"autoPruneIntervalSeconds"`
+
 	UpdatedAt time.Time `json:"updatedAt"`
 }
 
@@ -47,7 +51,12 @@ func settingsDTO(s settings.Settings) settingsResponse {
 		GCSCredentialsSet:    s.GCSCredentialsJSONSet,
 		SessionTTLSeconds:    int(s.SessionTTL / time.Second),
 		MaxCacheEntryBytes:   s.MaxCacheEntryBytes,
-		UpdatedAt:            s.UpdatedAt,
+
+		AutoPruneMaxAgeSeconds:      int64(s.AutoPruneMaxAge / time.Second),
+		AutoPruneUnreadAfterSeconds: int64(s.AutoPruneUnreadAfter / time.Second),
+		AutoPruneIntervalSeconds:    int64(s.AutoPruneInterval / time.Second),
+
+		UpdatedAt: s.UpdatedAt,
 	}
 }
 
@@ -73,6 +82,10 @@ type updateSettingsRequest struct {
 
 	SessionTTLSeconds  int   `json:"sessionTtlSeconds"`
 	MaxCacheEntryBytes int64 `json:"maxCacheEntryBytes"`
+
+	AutoPruneMaxAgeSeconds      int64 `json:"autoPruneMaxAgeSeconds"`
+	AutoPruneUnreadAfterSeconds int64 `json:"autoPruneUnreadAfterSeconds"`
+	AutoPruneIntervalSeconds    int64 `json:"autoPruneIntervalSeconds"`
 }
 
 func (s *Server) handleUpdateSettings(w http.ResponseWriter, r *http.Request, current store.User) {
@@ -97,7 +110,12 @@ func (s *Server) handleUpdateSettings(w http.ResponseWriter, r *http.Request, cu
 		GCSCredentialsJSON: req.GCSCredentialsJSON,
 		SessionTTL:         time.Duration(req.SessionTTLSeconds) * time.Second,
 		MaxCacheEntryBytes: req.MaxCacheEntryBytes,
-		UpdatedBy:          current.ID,
+
+		AutoPruneMaxAge:      time.Duration(req.AutoPruneMaxAgeSeconds) * time.Second,
+		AutoPruneUnreadAfter: time.Duration(req.AutoPruneUnreadAfterSeconds) * time.Second,
+		AutoPruneInterval:    time.Duration(req.AutoPruneIntervalSeconds) * time.Second,
+
+		UpdatedBy: current.ID,
 	})
 	if errors.Is(err, settings.ErrInvalidSettings) {
 		writeError(w, http.StatusBadRequest, err.Error())

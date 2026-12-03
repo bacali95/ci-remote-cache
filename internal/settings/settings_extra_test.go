@@ -31,9 +31,12 @@ func openTestPool(t *testing.T) *pgxpool.Pool {
 
 func validSettings(backend store.StorageBackendType) Settings {
 	s := Settings{
-		StorageBackend:     backend,
-		SessionTTL:         time.Hour,
-		MaxCacheEntryBytes: 100,
+		StorageBackend:       backend,
+		SessionTTL:           time.Hour,
+		MaxCacheEntryBytes:   100,
+		AutoPruneMaxAge:      30 * 24 * time.Hour,
+		AutoPruneUnreadAfter: 14 * 24 * time.Hour,
+		AutoPruneInterval:    6 * time.Hour,
 	}
 	switch backend {
 	case store.StorageLocal:
@@ -85,6 +88,21 @@ func TestValidate(t *testing.T) {
 			s.MaxCacheEntryBytes = -1
 			return s
 		}, true},
+		{"zero auto-prune max age", func(Settings) Settings {
+			s := validSettings(store.StorageLocal)
+			s.AutoPruneMaxAge = 0
+			return s
+		}, true},
+		{"zero auto-prune unread after", func(Settings) Settings {
+			s := validSettings(store.StorageLocal)
+			s.AutoPruneUnreadAfter = 0
+			return s
+		}, true},
+		{"auto-prune interval under a minute", func(Settings) Settings {
+			s := validSettings(store.StorageLocal)
+			s.AutoPruneInterval = 30 * time.Second
+			return s
+		}, true},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -120,7 +138,7 @@ func TestLoadSurfacesDecryptFailure(t *testing.T) {
 	st := newTestStore(t)
 	enc := newTestEncryptor(t)
 	dyn := storage.NewDynamic(nil)
-	m := NewManager(st, enc, dyn, &fakeSessions{}, &fakeServer{})
+	m := NewManager(st, enc, dyn, &fakeSessions{}, &fakeServer{}, nil)
 
 	pool := openTestPool(t)
 	if _, err := pool.Exec(ctx, `UPDATE app_settings SET s3_access_key_id_enc = 'not-valid-ciphertext'`); err != nil {
@@ -142,7 +160,7 @@ func TestLoadDecryptsAllThreeSecretFields(t *testing.T) {
 	st := newTestStore(t)
 	enc := newTestEncryptor(t)
 	dyn := storage.NewDynamic(nil)
-	m := NewManager(st, enc, dyn, &fakeSessions{}, &fakeServer{})
+	m := NewManager(st, enc, dyn, &fakeSessions{}, &fakeServer{}, nil)
 
 	accessKeyEnc, err := enc.Encrypt("AKIAEXAMPLE")
 	if err != nil {
@@ -186,7 +204,7 @@ func TestLoadSurfacesDecryptFailureForSecretAndGCSFields(t *testing.T) {
 			st := newTestStore(t)
 			enc := newTestEncryptor(t)
 			dyn := storage.NewDynamic(nil)
-			m := NewManager(st, enc, dyn, &fakeSessions{}, &fakeServer{})
+			m := NewManager(st, enc, dyn, &fakeSessions{}, &fakeServer{}, nil)
 
 			pool := openTestPool(t)
 			if _, err := pool.Exec(ctx, `UPDATE app_settings SET `+column+` = 'not-valid-ciphertext'`); err != nil {
@@ -208,7 +226,7 @@ func TestLoadSurfacesBuildBackendFailure(t *testing.T) {
 	st := newTestStore(t)
 	enc := newTestEncryptor(t)
 	dyn := storage.NewDynamic(nil)
-	m := NewManager(st, enc, dyn, &fakeSessions{}, &fakeServer{})
+	m := NewManager(st, enc, dyn, &fakeSessions{}, &fakeServer{}, nil)
 
 	blockingFile := filepath.Join(t.TempDir(), "not-a-directory")
 	if err := os.WriteFile(blockingFile, []byte("x"), 0o644); err != nil {
@@ -234,7 +252,7 @@ func TestApplySurfacesBuildBackendFailure(t *testing.T) {
 	st := newTestStore(t)
 	enc := newTestEncryptor(t)
 	dyn := storage.NewDynamic(nil)
-	m := NewManager(st, enc, dyn, &fakeSessions{}, &fakeServer{})
+	m := NewManager(st, enc, dyn, &fakeSessions{}, &fakeServer{}, nil)
 	if err := m.Load(ctx); err != nil {
 		t.Fatalf("Load: %v", err)
 	}
@@ -245,10 +263,13 @@ func TestApplySurfacesBuildBackendFailure(t *testing.T) {
 	}
 
 	_, err := m.Apply(ctx, ApplyInput{
-		StorageBackend:     store.StorageLocal,
-		LocalDir:           blockingFile,
-		SessionTTL:         time.Hour,
-		MaxCacheEntryBytes: 100,
+		StorageBackend:       store.StorageLocal,
+		LocalDir:             blockingFile,
+		SessionTTL:           time.Hour,
+		MaxCacheEntryBytes:   100,
+		AutoPruneMaxAge:      30 * 24 * time.Hour,
+		AutoPruneUnreadAfter: 14 * 24 * time.Hour,
+		AutoPruneInterval:    6 * time.Hour,
 	})
 	if !errors.Is(err, ErrInvalidSettings) {
 		t.Fatalf("Apply error = %v, want ErrInvalidSettings", err)

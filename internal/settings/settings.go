@@ -1,5 +1,5 @@
 // Package settings owns the app's runtime configuration (storage backend,
-// session TTL, max cache entry size): loading it from Postgres at startup,
+// session TTL, max cache entry size, auto-prune thresholds): loading it from Postgres at startup,
 // decrypting secret fields, and applying changes from the admin UI live —
 // building and connectivity-testing a new storage backend before atomically
 // swapping it in, with no restart required.
@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"ci-remote-cache/internal/janitor"
 	"ci-remote-cache/internal/storage"
 	"ci-remote-cache/internal/store"
 )
@@ -31,6 +32,13 @@ type sessionTTLSetter interface {
 
 type maxEntryBytesSetter interface {
 	SetMaxEntryBytes(int64)
+}
+
+// autoPruneSetter is the subset of *janitor.Janitor this package needs.
+// Optional: a nil setter just means auto-prune changes are persisted but
+// not pushed anywhere live (handy in tests that don't run a janitor).
+type autoPruneSetter interface {
+	SetConfig(janitor.Config)
 }
 
 // Settings is the decrypted, in-memory view of app_settings. Secret fields
@@ -58,6 +66,13 @@ type Settings struct {
 
 	SessionTTL         time.Duration
 	MaxCacheEntryBytes int64
+
+	// Auto-prune (janitor): delete entries older than AutoPruneMaxAge, or
+	// older than AutoPruneUnreadAfter and not read within it, sweeping
+	// every AutoPruneInterval.
+	AutoPruneMaxAge      time.Duration
+	AutoPruneUnreadAfter time.Duration
+	AutoPruneInterval    time.Duration
 
 	UpdatedAt time.Time
 	UpdatedBy *int64
@@ -96,6 +111,13 @@ type ApplyInput struct {
 	SessionTTL         time.Duration
 	MaxCacheEntryBytes int64
 
+	// Auto-prune (janitor): delete entries older than AutoPruneMaxAge, or
+	// older than AutoPruneUnreadAfter and not read within it, sweeping
+	// every AutoPruneInterval.
+	AutoPruneMaxAge      time.Duration
+	AutoPruneUnreadAfter time.Duration
+	AutoPruneInterval    time.Duration
+
 	UpdatedBy int64
 }
 
@@ -106,17 +128,34 @@ type Manager struct {
 	backend  *storage.Dynamic
 	sessions sessionTTLSetter
 	dataSrv  maxEntryBytesSetter
+	pruner   autoPruneSetter
 
 	current Settings
 }
 
-func NewManager(st *store.Store, enc *Encryptor, backend *storage.Dynamic, sessions sessionTTLSetter, dataSrv maxEntryBytesSetter) *Manager {
-	return &Manager{store: st, enc: enc, backend: backend, sessions: sessions, dataSrv: dataSrv}
+func NewManager(st *store.Store, enc *Encryptor, backend *storage.Dynamic, sessions sessionTTLSetter, dataSrv maxEntryBytesSetter, pruner autoPruneSetter) *Manager {
+	return &Manager{store: st, enc: enc, backend: backend, sessions: sessions, dataSrv: dataSrv, pruner: pruner}
+}
+
+func (m *Manager) applyLive(s Settings) {
+	m.sessions.SetTTL(s.SessionTTL)
+	m.dataSrv.SetMaxEntryBytes(s.MaxCacheEntryBytes)
+	if m.pruner != nil {
+		m.pruner.SetConfig(s.janitorConfig())
+	}
+}
+
+func (s Settings) janitorConfig() janitor.Config {
+	return janitor.Config{
+		MaxAge:      s.AutoPruneMaxAge,
+		UnreadAfter: s.AutoPruneUnreadAfter,
+		Interval:    s.AutoPruneInterval,
+	}
 }
 
 // Load reads settings from Postgres, decrypts secrets, builds the storage
 // backend they describe, and applies everything (backend swap, session
-// TTL, max entry bytes). Call once at startup — if this fails, the server
+// TTL, max entry bytes, auto-prune config). Call once at startup — if this fails, the server
 // has no working storage backend and should not start.
 func (m *Manager) Load(ctx context.Context) error {
 	raw, err := m.store.GetSettings(ctx)
@@ -135,8 +174,7 @@ func (m *Manager) Load(ctx context.Context) error {
 
 	m.mu.Lock()
 	m.backend.Swap(backend)
-	m.sessions.SetTTL(s.SessionTTL)
-	m.dataSrv.SetMaxEntryBytes(s.MaxCacheEntryBytes)
+	m.applyLive(s)
 	m.current = s
 	m.mu.Unlock()
 	return nil
@@ -170,6 +208,9 @@ func (m *Manager) Apply(ctx context.Context, in ApplyInput) (Settings, error) {
 	next.GCSPrefix = in.GCSPrefix
 	next.SessionTTL = in.SessionTTL
 	next.MaxCacheEntryBytes = in.MaxCacheEntryBytes
+	next.AutoPruneMaxAge = in.AutoPruneMaxAge
+	next.AutoPruneUnreadAfter = in.AutoPruneUnreadAfter
+	next.AutoPruneInterval = in.AutoPruneInterval
 
 	if in.S3AccessKeyID != nil {
 		next.S3AccessKeyID = *in.S3AccessKeyID
@@ -205,8 +246,7 @@ func (m *Manager) Apply(ctx context.Context, in ApplyInput) (Settings, error) {
 	}
 
 	m.backend.Swap(newBackend)
-	m.sessions.SetTTL(next.SessionTTL)
-	m.dataSrv.SetMaxEntryBytes(next.MaxCacheEntryBytes)
+	m.applyLive(next)
 	next.UpdatedAt = time.Now()
 	m.current = next
 
@@ -235,6 +275,15 @@ func validate(s Settings) error {
 	}
 	if s.MaxCacheEntryBytes <= 0 {
 		return fmt.Errorf("%w: maxCacheEntryBytes must be positive", ErrInvalidSettings)
+	}
+	if s.AutoPruneMaxAge < time.Second {
+		return fmt.Errorf("%w: autoPruneMaxAgeSeconds must be positive", ErrInvalidSettings)
+	}
+	if s.AutoPruneUnreadAfter < time.Second {
+		return fmt.Errorf("%w: autoPruneUnreadAfterSeconds must be positive", ErrInvalidSettings)
+	}
+	if s.AutoPruneInterval < time.Minute {
+		return fmt.Errorf("%w: autoPruneIntervalSeconds must be at least 60", ErrInvalidSettings)
 	}
 	return nil
 }
@@ -279,8 +328,13 @@ func (m *Manager) decrypt(raw store.AppSettings) (Settings, error) {
 		GCSPrefix:          raw.GCSPrefix,
 		SessionTTL:         time.Duration(raw.SessionTTLSeconds) * time.Second,
 		MaxCacheEntryBytes: raw.MaxCacheEntryBytes,
-		UpdatedAt:          raw.UpdatedAt,
-		UpdatedBy:          raw.UpdatedBy,
+
+		AutoPruneMaxAge:      time.Duration(raw.AutoPruneMaxAgeSeconds) * time.Second,
+		AutoPruneUnreadAfter: time.Duration(raw.AutoPruneUnreadAfterSeconds) * time.Second,
+		AutoPruneInterval:    time.Duration(raw.AutoPruneIntervalSeconds) * time.Second,
+
+		UpdatedAt: raw.UpdatedAt,
+		UpdatedBy: raw.UpdatedBy,
 	}
 
 	if raw.S3AccessKeyIDEnc != nil {
@@ -320,6 +374,10 @@ func (m *Manager) encryptForStorage(s Settings) (store.AppSettings, error) {
 		GCSPrefix:          s.GCSPrefix,
 		SessionTTLSeconds:  int(s.SessionTTL / time.Second),
 		MaxCacheEntryBytes: s.MaxCacheEntryBytes,
+
+		AutoPruneMaxAgeSeconds:      int64(s.AutoPruneMaxAge / time.Second),
+		AutoPruneUnreadAfterSeconds: int64(s.AutoPruneUnreadAfter / time.Second),
+		AutoPruneIntervalSeconds:    int64(s.AutoPruneInterval / time.Second),
 	}
 
 	if s.S3AccessKeyID != "" {

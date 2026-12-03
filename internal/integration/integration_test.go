@@ -88,7 +88,7 @@ func testSystem(t *testing.T) (baseURL string, st *store.Store) {
 	dynBackend := storage.NewDynamic(nil)
 	sessions := session.NewManager(st, time.Hour)
 	cacheSvc := cache.New(dynBackend, auth.NewCacheTokenAuth(st), st, log, 0)
-	settingsMgr := settings.NewManager(st, enc, dynBackend, sessions, cacheSvc)
+	settingsMgr := settings.NewManager(st, enc, dynBackend, sessions, cacheSvc, nil)
 	if err := settingsMgr.Load(context.Background()); err != nil {
 		t.Fatalf("settings Load: %v", err)
 	}

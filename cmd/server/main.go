@@ -34,16 +34,6 @@ import (
 	webui "ci-remote-cache/web"
 )
 
-// Background cleanup thresholds (see internal/janitor for the exact
-// semantics, in particular why unreadAfter needs an age gate). Not yet
-// exposed as admin-configurable settings — worth adding to the Settings
-// page if these ever need tuning per deployment.
-const (
-	janitorMaxAge      = 30 * 24 * time.Hour
-	janitorUnreadAfter = 14 * 24 * time.Hour
-	janitorInterval    = 6 * time.Hour
-)
-
 func main() {
 	// The runtime image is distroless (no shell, no curl/wget) — Docker
 	// Compose's healthcheck runs this binary itself instead:
@@ -110,8 +100,8 @@ func run(log *slog.Logger) error {
 		return fmt.Errorf("load embedded admin UI: %w", err)
 	}
 
-	// The storage backend, session TTL, and max entry size are runtime
-	// settings (internal/settings) rather than fixed at startup: dynBackend
+	// The storage backend, session TTL, max entry size, and auto-prune
+	// config are runtime settings (internal/settings) rather than fixed at startup: dynBackend
 	// is a swappable indirection both the cache core and the admin API hold
 	// onto, and settingsMgr.Load populates it (plus the session/cache
 	// atomics) from whatever's currently in Postgres before either starts
@@ -119,19 +109,16 @@ func run(log *slog.Logger) error {
 	dynBackend := storage.NewDynamic(nil)
 	sessions := session.NewManager(st, 0)
 	cacheSvc := cache.New(dynBackend, auth.NewCacheTokenAuth(st), st, log, 0)
-	settingsMgr := settings.NewManager(st, enc, dynBackend, sessions, cacheSvc)
+	// The janitor's thresholds and interval are runtime settings too:
+	// settingsMgr.Load fills in its config before it starts sweeping.
+	j := janitor.New(dynBackend, st, log, janitor.Config{})
+	settingsMgr := settings.NewManager(st, enc, dynBackend, sessions, cacheSvc, j)
 	if err := settingsMgr.Load(ctx); err != nil {
 		return fmt.Errorf("load settings: %w", err)
 	}
+	go j.Run(ctx)
 
 	adminSrv := adminapi.New(st, sessions, dynBackend, settingsMgr, log, cfg.CookieSecure, uiFS)
-
-	j := janitor.New(dynBackend, st, log, janitor.Config{
-		MaxAge:      janitorMaxAge,
-		UnreadAfter: janitorUnreadAfter,
-		Interval:    janitorInterval,
-	})
-	go j.Run(ctx)
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, r *http.Request) {

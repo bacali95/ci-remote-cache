@@ -59,6 +59,9 @@ function SecretField({
   )
 }
 
+const HOUR = 3600
+const DAY = 24 * HOUR
+
 export function SettingsPage() {
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
@@ -78,6 +81,9 @@ export function SettingsPage() {
   const [gcsCredentialsJson, setGcsCredentialsJson] = useState<string | undefined>(undefined)
   const [sessionTtlHours, setSessionTtlHours] = useState("24")
   const [maxEntryMb, setMaxEntryMb] = useState("500")
+  const [pruneMaxAgeDays, setPruneMaxAgeDays] = useState("30")
+  const [pruneUnreadDays, setPruneUnreadDays] = useState("14")
+  const [pruneIntervalHours, setPruneIntervalHours] = useState("6")
 
   function applyToForm(s: Settings) {
     setCurrent(s)
@@ -95,6 +101,9 @@ export function SettingsPage() {
     setGcsCredentialsJson(undefined)
     setSessionTtlHours(String(Math.round(s.sessionTtlSeconds / 3600)))
     setMaxEntryMb(String(Math.round(s.maxCacheEntryBytes / (1024 * 1024))))
+    setPruneMaxAgeDays(String(+(s.autoPruneMaxAgeSeconds / DAY).toFixed(2)))
+    setPruneUnreadDays(String(+(s.autoPruneUnreadAfterSeconds / DAY).toFixed(2)))
+    setPruneIntervalHours(String(+(s.autoPruneIntervalSeconds / HOUR).toFixed(2)))
   }
 
   async function load() {
@@ -124,6 +133,21 @@ export function SettingsPage() {
       toast.error("Max cache entry size must be a positive number of MB")
       return
     }
+    const maxAgeDays = Number(pruneMaxAgeDays)
+    const unreadDays = Number(pruneUnreadDays)
+    const intervalHours = Number(pruneIntervalHours)
+    if (!Number.isFinite(maxAgeDays) || maxAgeDays <= 0) {
+      toast.error("Auto-prune max age must be a positive number of days")
+      return
+    }
+    if (!Number.isFinite(unreadDays) || unreadDays <= 0) {
+      toast.error("Auto-prune unused period must be a positive number of days")
+      return
+    }
+    if (!Number.isFinite(intervalHours) || intervalHours * HOUR < 60) {
+      toast.error("Auto-prune interval must be at least 1 minute")
+      return
+    }
 
     const req: UpdateSettingsRequest = {
       storageBackend: backend,
@@ -140,6 +164,9 @@ export function SettingsPage() {
       gcsCredentialsJson,
       sessionTtlSeconds: Math.round(ttlHours * 3600),
       maxCacheEntryBytes: Math.round(maxMb * 1024 * 1024),
+      autoPruneMaxAgeSeconds: Math.round(maxAgeDays * DAY),
+      autoPruneUnreadAfterSeconds: Math.round(unreadDays * DAY),
+      autoPruneIntervalSeconds: Math.round(intervalHours * HOUR),
     }
 
     setSaving(true)
@@ -318,6 +345,48 @@ export function SettingsPage() {
               min={1}
               value={maxEntryMb}
               onChange={(e) => setMaxEntryMb(e.target.value)}
+            />
+          </div>
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader>
+          <CardTitle>Auto-prune</CardTitle>
+          <CardDescription>
+            A background job deletes cache entries older than the max age, or entries that haven't
+            been used within the unused period.
+          </CardDescription>
+        </CardHeader>
+        <CardContent className="flex flex-col gap-4">
+          <div className="flex flex-col gap-2">
+            <Label htmlFor="prune-max-age">Delete entries older than (days)</Label>
+            <Input
+              id="prune-max-age"
+              type="number"
+              min={1}
+              value={pruneMaxAgeDays}
+              onChange={(e) => setPruneMaxAgeDays(e.target.value)}
+            />
+          </div>
+          <div className="flex flex-col gap-2">
+            <Label htmlFor="prune-unread">Delete entries unused for (days)</Label>
+            <Input
+              id="prune-unread"
+              type="number"
+              min={1}
+              value={pruneUnreadDays}
+              onChange={(e) => setPruneUnreadDays(e.target.value)}
+            />
+          </div>
+          <div className="flex flex-col gap-2">
+            <Label htmlFor="prune-interval">Run every (hours)</Label>
+            <Input
+              id="prune-interval"
+              type="number"
+              min={1}
+              value={pruneIntervalHours}
+              onChange={(e) => setPruneIntervalHours(e.target.value)}
             />
           </div>
         </CardContent>
