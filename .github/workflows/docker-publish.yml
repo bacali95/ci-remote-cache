@@ -57,10 +57,18 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # Skip if the release already exists (made by hand, or by an earlier
+      # attempt of this run), so a re-run doesn't fail on "already exists".
       - name: Create GitHub release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: gh release create "${{ github.ref_name }}" --generate-notes
+          TAG: ${{ github.ref_name }}
+        run: |
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "Release $TAG already exists, skipping."
+          else
+            gh release create "$TAG" --generate-notes
+          fi
 
   deploy-to-coolify:
     runs-on: ubuntu-latest
