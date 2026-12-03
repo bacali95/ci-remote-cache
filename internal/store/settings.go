@@ -36,6 +36,10 @@ type AppSettings struct {
 	SessionTTLSeconds  int
 	MaxCacheEntryBytes int64
 
+	AutoPruneMaxAgeSeconds      int64
+	AutoPruneUnreadAfterSeconds int64
+	AutoPruneIntervalSeconds    int64
+
 	UpdatedAt time.Time
 	UpdatedBy *int64
 }
@@ -49,6 +53,7 @@ func (s *Store) GetSettings(ctx context.Context) (AppSettings, error) {
 		       s3_access_key_id_enc, s3_secret_access_key_enc,
 		       gcs_bucket, gcs_prefix, gcs_credentials_json_enc,
 		       session_ttl_seconds, max_cache_entry_bytes,
+		       auto_prune_max_age_seconds, auto_prune_unread_after_seconds, auto_prune_interval_seconds,
 		       updated_at, updated_by
 		FROM app_settings
 	`).Scan(
@@ -57,6 +62,7 @@ func (s *Store) GetSettings(ctx context.Context) (AppSettings, error) {
 		&st.S3AccessKeyIDEnc, &st.S3SecretAccessKeyEnc,
 		&st.GCSBucket, &st.GCSPrefix, &st.GCSCredentialsJSONEnc,
 		&st.SessionTTLSeconds, &st.MaxCacheEntryBytes,
+		&st.AutoPruneMaxAgeSeconds, &st.AutoPruneUnreadAfterSeconds, &st.AutoPruneIntervalSeconds,
 		&st.UpdatedAt, &st.UpdatedBy,
 	)
 	if err != nil {
@@ -82,14 +88,18 @@ func (s *Store) UpdateSettings(ctx context.Context, st AppSettings, updatedBy in
 			gcs_credentials_json_enc = $12,
 			session_ttl_seconds = $13,
 			max_cache_entry_bytes = $14,
+			auto_prune_max_age_seconds = $15,
+			auto_prune_unread_after_seconds = $16,
+			auto_prune_interval_seconds = $17,
 			updated_at = now(),
-			updated_by = $15
+			updated_by = $18
 	`,
 		st.StorageBackend, st.LocalDir,
 		st.S3Bucket, st.S3Region, st.S3Prefix, st.S3Endpoint, st.S3UsePathStyle,
 		st.S3AccessKeyIDEnc, st.S3SecretAccessKeyEnc,
 		st.GCSBucket, st.GCSPrefix, st.GCSCredentialsJSONEnc,
 		st.SessionTTLSeconds, st.MaxCacheEntryBytes,
+		st.AutoPruneMaxAgeSeconds, st.AutoPruneUnreadAfterSeconds, st.AutoPruneIntervalSeconds,
 		updatedBy,
 	)
 	return err

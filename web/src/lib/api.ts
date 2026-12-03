@@ -98,6 +98,9 @@ export interface Settings {
   gcsCredentialsSet: boolean
   sessionTtlSeconds: number
   maxCacheEntryBytes: number
+  autoPruneMaxAgeSeconds: number
+  autoPruneUnreadAfterSeconds: number
+  autoPruneIntervalSeconds: number
   updatedAt: string
 }
 
@@ -119,4 +122,7 @@ export interface UpdateSettingsRequest {
   gcsCredentialsJson?: string
   sessionTtlSeconds: number
   maxCacheEntryBytes: number
+  autoPruneMaxAgeSeconds: number
+  autoPruneUnreadAfterSeconds: number
+  autoPruneIntervalSeconds: number
 }

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -47,7 +48,10 @@ type fakeBackend struct {
 	pages     []storage.ListPage
 	listErr   error
 	deleteErr map[string]error // per-hash error; ErrNotFound entries are the "already gone" case
+	deletes   atomic.Int64
 }
+
+func (f *fakeBackend) deleteCount() int64 { return f.deletes.Load() }
 
 func (f *fakeBackend) Exists(context.Context, string) (bool, error) { return false, nil }
 func (f *fakeBackend) Put(context.Context, string, io.Reader, int64) error {
@@ -58,6 +62,7 @@ func (f *fakeBackend) Get(context.Context, string) (io.ReadCloser, int64, error)
 }
 
 func (f *fakeBackend) Delete(_ context.Context, hash string) error {
+	f.deletes.Add(1)
 	if err, ok := f.deleteErr[hash]; ok {
 		return err
 	}
@@ -201,4 +206,36 @@ func TestRunSweepsImmediatelyThenOnIntervalUntilCancelled(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("Run did not return after context cancellation")
 	}
+}
+
+func TestSetConfigAppliesToNextSweepAndResetsInterval(t *testing.T) {
+	backend := &fakeBackend{pages: []storage.ListPage{{Entries: []storage.Entry{oldEntry}}}}
+	// Start with thresholds and an interval so large nothing happens.
+	j := New(backend, &fakeReadStats{stats: map[string]store.CacheReadStats{}}, testLoggerExtra(),
+		Config{MaxAge: 100 * 365 * 24 * time.Hour, UnreadAfter: 100 * 365 * 24 * time.Hour, Interval: time.Hour})
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan struct{})
+	go func() {
+		j.Run(ctx)
+		close(done)
+	}()
+
+	time.Sleep(20 * time.Millisecond)
+	if n := backend.deleteCount(); n != 0 {
+		t.Fatalf("deleted %d entries under the initial config, want 0", n)
+	}
+
+	j.SetConfig(Config{MaxAge: time.Hour, UnreadAfter: time.Hour, Interval: 5 * time.Millisecond})
+
+	deadline := time.Now().Add(2 * time.Second)
+	for backend.deleteCount() == 0 {
+		if time.Now().After(deadline) {
+			t.Fatal("no sweep ran with the new config before the deadline")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	cancel()
+	<-done
 }

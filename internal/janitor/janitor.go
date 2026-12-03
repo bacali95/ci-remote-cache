@@ -1,6 +1,7 @@
-// Package janitor runs a background sweep that prunes cache entries the
-// admin has no way to prune from the UI on a schedule: anything old enough
-// or unused for long enough, per Config.
+// Package janitor runs a background sweep that prunes cache entries on a
+// schedule: anything old enough or unused for long enough, per Config. The
+// Config is admin-configurable at runtime (see internal/settings), so it
+// can be swapped via SetConfig while Run is going.
 package janitor
 
 import (
@@ -8,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"sync"
 	"time"
 
 	"ci-remote-cache/internal/storage"
@@ -42,11 +44,38 @@ type Janitor struct {
 	backend storage.Backend
 	reads   ReadStatsSource
 	log     *slog.Logger
-	cfg     Config
+
+	mu  sync.RWMutex
+	cfg Config
+
+	// intervalChanged wakes Run so it can reset its ticker after SetConfig
+	// changes the interval. Buffered so SetConfig never blocks.
+	intervalChanged chan struct{}
 }
 
 func New(backend storage.Backend, reads ReadStatsSource, log *slog.Logger, cfg Config) *Janitor {
-	return &Janitor{backend: backend, reads: reads, log: log, cfg: cfg}
+	return &Janitor{backend: backend, reads: reads, log: log, cfg: cfg, intervalChanged: make(chan struct{}, 1)}
+}
+
+// SetConfig replaces the prune thresholds and interval. New thresholds take
+// effect on the next sweep; a new interval restarts the sweep timer.
+func (j *Janitor) SetConfig(cfg Config) {
+	j.mu.Lock()
+	changed := cfg.Interval != j.cfg.Interval
+	j.cfg = cfg
+	j.mu.Unlock()
+	if changed {
+		select {
+		case j.intervalChanged <- struct{}{}:
+		default:
+		}
+	}
+}
+
+func (j *Janitor) config() Config {
+	j.mu.RLock()
+	defer j.mu.RUnlock()
+	return j.cfg
 }
 
 // Run sweeps once immediately, then again every cfg.Interval, until ctx is
@@ -54,12 +83,14 @@ func New(backend storage.Backend, reads ReadStatsSource, log *slog.Logger, cfg C
 func (j *Janitor) Run(ctx context.Context) {
 	j.sweepOnce(ctx)
 
-	ticker := time.NewTicker(j.cfg.Interval)
+	ticker := time.NewTicker(j.config().Interval)
 	defer ticker.Stop()
 	for {
 		select {
 		case <-ctx.Done():
 			return
+		case <-j.intervalChanged:
+			ticker.Reset(j.config().Interval)
 		case <-ticker.C:
 			j.sweepOnce(ctx)
 		}
@@ -86,9 +117,10 @@ func (j *Janitor) Sweep(ctx context.Context) (int, error) {
 		return 0, fmt.Errorf("load read stats: %w", err)
 	}
 
+	cfg := j.config()
 	now := time.Now()
-	ageCutoff := now.Add(-j.cfg.MaxAge)
-	unreadCutoff := now.Add(-j.cfg.UnreadAfter)
+	ageCutoff := now.Add(-cfg.MaxAge)
+	unreadCutoff := now.Add(-cfg.UnreadAfter)
 
 	deleted := 0
 	cursor := ""
