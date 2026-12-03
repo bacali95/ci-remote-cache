@@ -74,6 +74,9 @@ jobs:
     runs-on: ubuntu-latest
     needs: build-and-push
     steps:
+      # Coolify's deploy endpoint is POST-only: a GET gets a 405 ("This
+      # endpoint has changed to a POST request."). --fail-with-body makes any
+      # HTTP error fail the job instead of passing silently.
       - name: Deploy to Coolify
         run: |
-          curl --request GET '${{ secrets.COOLIFY_WEBHOOK_URL }}' --header 'Authorization: Bearer ${{ secrets.COOLIFY_WEBHOOK_TOKEN }}'
+          curl --fail-with-body --request POST '${{ secrets.COOLIFY_WEBHOOK_URL }}' --header 'Authorization: Bearer ${{ secrets.COOLIFY_WEBHOOK_TOKEN }}'
