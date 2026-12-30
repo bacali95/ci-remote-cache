@@ -29,6 +29,7 @@ import (
 	"ci-remote-cache/internal/protocol/turbo"
 	"ci-remote-cache/internal/session"
 	"ci-remote-cache/internal/settings"
+	"ci-remote-cache/internal/stall"
 	"ci-remote-cache/internal/storage"
 	"ci-remote-cache/internal/store"
 	webui "ci-remote-cache/web"
@@ -125,7 +126,8 @@ func run(log *slog.Logger) error {
 		http.Redirect(w, r, "/admin/", http.StatusFound)
 	})
 	mux.Handle("/admin/", adminSrv.Handler())
-	mux.Handle("/", protocol.Handler(log, nx.New(cacheSvc, log), turbo.New(cacheSvc, log)))
+	mux.Handle("/", stall.Handler(cfg.ReadTimeout, cfg.WriteTimeout,
+		protocol.Handler(log, nx.New(cacheSvc, log), turbo.New(cacheSvc, log))))
 
 	httpServer := &http.Server{
 		Addr:         cfg.Addr,
