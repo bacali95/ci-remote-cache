@@ -10,39 +10,48 @@ import (
 	"time"
 )
 
-// Handler lets a request to next run for as long as its body keeps being
-// read or its response keeps being written: each chunk pushes the
-// connection's deadlines to read and write from now. A transfer that stops
-// moving still times out. A zero timeout leaves that deadline alone.
-func Handler(read, write time.Duration, next http.Handler) http.Handler {
+// Handler lets a request to next run for as long as its body keeps arriving
+// or its response keeps being accepted: each chunk gets read or write from
+// the moment the server starts on it, so time spent waiting for storage
+// doesn't count. A transfer that stops moving still times out, and total
+// bounds the whole request, so a client can't hold a connection forever by
+// trickling. With a zero read or write, only total applies.
+func Handler(read, write, total time.Duration, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		d := &deadlines{rc: http.NewResponseController(w), read: read, write: write}
+		d := &deadlines{rc: http.NewResponseController(w), read: read, write: write, end: time.Now().Add(total)}
 		r2 := *r
 		if r.Body != nil && r.Body != http.NoBody {
 			r2.Body = &body{ReadCloser: r.Body, d: d}
+		} else {
+			d.bodyDone()
 		}
 		next.ServeHTTP(&writer{ResponseWriter: w, d: d}, &r2)
 	})
 }
 
+// Errors from setting a deadline are ignored: they only mean the writer has
+// no deadlines (e.g. in tests).
 type deadlines struct {
 	rc          *http.ResponseController
 	read, write time.Duration
+	end         time.Time
 }
 
-// extend moves both deadlines on progress in either direction. The write
-// deadline would otherwise run out during a long upload, before the response,
-// and an expired read deadline cancels the request's context mid-download.
-// Errors only mean the writer has no deadlines (e.g. in tests).
-func (d *deadlines) extend() {
-	now := time.Now()
-	if d.read > 0 {
-		_ = d.rc.SetReadDeadline(now.Add(d.read))
+// next returns the deadline for a chunk starting now.
+func (d *deadlines) next(timeout time.Duration) time.Time {
+	if t := time.Now().Add(timeout); timeout > 0 && t.Before(d.end) {
+		return t
 	}
-	if d.write > 0 {
-		_ = d.rc.SetWriteDeadline(now.Add(d.write))
-	}
+	return d.end
 }
+
+func (d *deadlines) extendRead()  { _ = d.rc.SetReadDeadline(d.next(d.read)) }
+func (d *deadlines) extendWrite() { _ = d.rc.SetWriteDeadline(d.next(d.write)) }
+
+// bodyDone leaves only the overall limit on reads. Once the body is in,
+// net/http keeps reading the connection to notice a disconnect, and a read
+// deadline expiring there would cancel the request's context.
+func (d *deadlines) bodyDone() { _ = d.rc.SetReadDeadline(d.end) }
 
 type body struct {
 	io.ReadCloser
@@ -50,9 +59,10 @@ type body struct {
 }
 
 func (b *body) Read(p []byte) (int, error) {
+	b.d.extendRead()
 	n, err := b.ReadCloser.Read(p)
-	if n > 0 {
-		b.d.extend()
+	if err == io.EOF {
+		b.d.bodyDone()
 	}
 	return n, err
 }
@@ -62,8 +72,14 @@ type writer struct {
 	d *deadlines
 }
 
+// WriteHeader extends too: a response without a body never calls Write.
+func (w *writer) WriteHeader(code int) {
+	w.d.extendWrite()
+	w.ResponseWriter.WriteHeader(code)
+}
+
 func (w *writer) Write(p []byte) (int, error) {
-	w.d.extend()
+	w.d.extendWrite()
 	return w.ResponseWriter.Write(p)
 }
 

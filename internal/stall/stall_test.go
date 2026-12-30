@@ -17,7 +17,12 @@ const (
 
 func newServer(t *testing.T, h http.HandlerFunc) string {
 	t.Helper()
-	srv := httptest.NewUnstartedServer(Handler(timeout, timeout, h))
+	return newServerWithLimit(t, time.Hour, h)
+}
+
+func newServerWithLimit(t *testing.T, total time.Duration, h http.HandlerFunc) string {
+	t.Helper()
+	srv := httptest.NewUnstartedServer(Handler(timeout, timeout, total, h))
 	srv.Config.ReadTimeout = timeout
 	srv.Config.WriteTimeout = timeout
 	srv.Start()
@@ -98,5 +103,85 @@ func TestSteadyDownloadOutlivesTimeout(t *testing.T) {
 	}
 	if err := <-ctxErr; err != nil {
 		t.Fatalf("request context ended mid-download: %v", err)
+	}
+}
+
+// Storage being slow, both mid-upload and after the last byte, must not
+// count against a client that isn't.
+func TestSlowStorageDoesNotFailUpload(t *testing.T) {
+	const size = 20 << 20 // more than the socket buffers hold
+	errs := make(chan error, 2)
+	url := newServer(t, func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.ReadFull(r.Body, make([]byte, 1024))
+		time.Sleep(2 * timeout)
+		_, err := io.Copy(io.Discard, r.Body)
+		errs <- err
+		time.Sleep(2 * timeout)
+		errs <- r.Context().Err()
+		w.WriteHeader(http.StatusOK)
+	})
+	resp, err := http.Post(url, "", strings.NewReader(strings.Repeat("x", size)))
+	if err := <-errs; err != nil {
+		t.Fatalf("read after a storage pause: %v", err)
+	}
+	if err := <-errs; err != nil {
+		t.Fatalf("request context ended while storage finalized: %v", err)
+	}
+	if err != nil {
+		t.Fatalf("no response: %v", err)
+	}
+	_ = resp.Body.Close()
+}
+
+func TestSlowStorageDoesNotFailDownload(t *testing.T) {
+	ctxErr := make(chan error, 1)
+	url := newServer(t, func(w http.ResponseWriter, r *http.Request) {
+		time.Sleep(2 * timeout)
+		ctxErr <- r.Context().Err()
+		_, _ = w.Write([]byte("x"))
+	})
+	resp, err := http.Get(url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	if err := <-ctxErr; err != nil {
+		t.Fatalf("request context ended while waiting for storage: %v", err)
+	}
+}
+
+func TestTotalLimitEndsSteadyTransfers(t *testing.T) {
+	const total = chunks * step / 2
+	readErr := make(chan error, 1)
+	up := newServerWithLimit(t, total, func(_ http.ResponseWriter, r *http.Request) {
+		_, err := io.Copy(io.Discard, r.Body)
+		readErr <- err
+	})
+	req, err := http.NewRequest(http.MethodPut, up, &trickle{left: chunks, pause: step})
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.ContentLength = chunks
+	if resp, err := http.DefaultClient.Do(req); err == nil {
+		_ = resp.Body.Close()
+	}
+	if err := <-readErr; err == nil {
+		t.Error("upload outlived the total limit")
+	}
+
+	down := newServerWithLimit(t, total, func(w http.ResponseWriter, _ *http.Request) {
+		for range chunks {
+			time.Sleep(step)
+			_, _ = w.Write([]byte("x"))
+			_ = http.NewResponseController(w).Flush()
+		}
+	})
+	resp, err := http.Get(down)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if got, err := io.ReadAll(resp.Body); err == nil {
+		t.Errorf("download outlived the total limit: got %d bytes", len(got))
 	}
 }

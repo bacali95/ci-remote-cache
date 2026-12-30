@@ -35,6 +35,9 @@ import (
 	webui "ci-remote-cache/web"
 )
 
+// maxTransferTime bounds a cache request however steadily it is moving.
+const maxTransferTime = time.Hour
+
 func main() {
 	// The runtime image is distroless (no shell, no curl/wget) — Docker
 	// Compose's healthcheck runs this binary itself instead:
@@ -126,7 +129,7 @@ func run(log *slog.Logger) error {
 		http.Redirect(w, r, "/admin/", http.StatusFound)
 	})
 	mux.Handle("/admin/", adminSrv.Handler())
-	mux.Handle("/", stall.Handler(cfg.ReadTimeout, cfg.WriteTimeout,
+	mux.Handle("/", stall.Handler(cfg.ReadTimeout, cfg.WriteTimeout, maxTransferTime,
 		protocol.Handler(log, nx.New(cacheSvc, log), turbo.New(cacheSvc, log))))
 
 	httpServer := &http.Server{

@@ -108,7 +108,7 @@ live in the database it protects.
 | `SETTINGS_ENCRYPTION_KEY` | — | **required.** Base64, 32 bytes. Encrypts cloud credentials at rest. Generate with `openssl rand -base64 32`. Losing/rotating this key makes any previously-saved cloud credentials undecryptable — you'd need to re-enter them from the Settings page. |
 | `ADMIN_BOOTSTRAP_EMAIL` / `ADMIN_BOOTSTRAP_PASSWORD` | — | creates one admin user on startup, only if the `users` table is empty. Safe to leave set indefinitely — it's a no-op once any user exists. |
 | `COOKIE_SECURE` | `true` | set `false` only for local `http://` development; must be `true` once served over TLS |
-| `READ_TIMEOUT` / `WRITE_TIMEOUT` | `30s` / `60s` | Go durations. Bound a whole admin request, but on the cache API only how long an upload or download may go **without progress**, so large artifacts can take as long as they need. |
+| `READ_TIMEOUT` / `WRITE_TIMEOUT` | `30s` / `60s` | Go durations. Bound a whole admin request, but on the cache API only how long an upload or download may go **without progress**, so large artifacts can take up to an hour. |
 
 Migrations run automatically on startup (embedded, tracked in a
 `schema_migrations` table — safe to run on every boot).
